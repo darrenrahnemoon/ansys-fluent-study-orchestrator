@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, TypedDict
 
 from ..files import write_json
 from ..fluent.setup import parameter_expression
+from ..model.project import CadDriver
 from ..spec import DesignPoint, ParameterConfig, Study
 from .journal import journal
 
@@ -69,6 +70,6 @@ def design_point_requests(study: Study, points: list[DesignPoint]) -> list[Desig
 
 def workbench_parameters(study: Study) -> dict[str, ParameterConfig]:
     parameters = study.data["parameters"]
-    if study.data["project"].get("cad_driver") == "solidworks":
+    if study.cad_driver is CadDriver.SOLIDWORKS:
         return {key: value for key, value in parameters.items() if value["source"] == "fluent"}
     return parameters

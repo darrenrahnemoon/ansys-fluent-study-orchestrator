@@ -7,59 +7,27 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from .config import NoseconePhysics, read_physics
+from .config import read_physics
 from .physics import GAMMA, GAS_CONSTANT, SUTHERLAND_MU0, SUTHERLAND_S, SUTHERLAND_T0
+from .references import MACH, WALLS
 
 if TYPE_CHECKING:
-    from ansys.fluent.core.generated.v261.solver.settings import (
-        drag_item,
-        report_files_item,
-        zone_surface_item,
-    )
     from ansys.fluent.core.solver.flobject import Query
     from ansys.fluent.core.solver.session.solver import Solver
 
-    from cfd_workflow.fluent import ZoneNames
-    from cfd_workflow.spec import OperatingPoint, StudyConfig
+    from cfd_workflow.fluent.hooks import StudyContext
 
 
-def configure_drag_reports(solver: Solver, config: NoseconePhysics, walls: list[str]) -> None:
-    """Publish the split and total wall loads to Workbench's Parameter Set."""
-    solution = solver.settings.solution
-    # The wall list is ordered as nose followed by cylinder. Project along
-    # negative X, the same streamwise direction used at the open boundaries.
-    report_definitions = solution.report_definitions
-    for name, wall_zones in (
-        ("drag-nose", walls[:1]),
-        ("drag-cylinder", walls[1:]),
-        ("drag-modeled-walls", walls),
-    ):
-        # Each create call returns the new named settings object.
-        report = cast("drag_item", report_definitions.drag.create(name=name))
-        report.zones.set_state(wall_zones)
-        report.force_vector.set_state([-1.0, 0.0])
-        report.report_output_type.set_state("Drag Force")
-        report.output_parameter.set_state(True)
-    monitor = cast("report_files_item", solution.monitor.report_files.create(name="drag-history"))
-    # A relative file name lets Workbench save history alongside each solution.
-    monitor.file_name.set_state("drag-history.out")
-    monitor.report_defs.set_state(["drag-nose", "drag-cylinder", "drag-modeled-walls"])
-    monitor.frequency.set_state(config["sample_every"])
-    monitor.active.set_state(True)
-
-
-def postprocess(
-    solver: Solver, spec: StudyConfig, zones: ZoneNames, values: OperatingPoint, folder: Path
-) -> dict[str, object]:
+def postprocess_study(solver: Solver, context: StudyContext, folder: Path) -> dict[str, object]:
     """Set reference values for the retained point and report wall forces."""
-    config = read_physics(spec)
+    config = read_physics(context.model.hook_settings)
     setup, results = solver.settings.setup, solver.settings.results
     # Static freestream temperature sets sound speed and the Sutherland
     # viscosity. Use the circular body cross-section as the force reference.
-    temperature = config["temperature_k"]
-    density = config["pressure_pa"] / (GAS_CONSTANT * temperature)
-    speed = values["mach"] * math.sqrt(GAMMA * GAS_CONSTANT * temperature)
-    diameter = config["diameter_m"]
+    temperature = config.temperature_k
+    density = config.pressure_pa / (GAS_CONSTANT * temperature)
+    speed = context.value(MACH) * math.sqrt(GAMMA * GAS_CONSTANT * temperature)
+    diameter = config.diameter_m
     area = math.pi * diameter**2 / 4
     dynamic_pressure = 0.5 * density * speed**2
     viscosity = (
@@ -79,15 +47,6 @@ def postprocess(
     reference.temperature.set_state(temperature)
     reference.viscosity.set_state(viscosity)
 
-    # Expose the fluid section with the stable name used by the plot recipes.
-    # The underlying zone still comes from the current regenerated geometry.
-    surfaces = results.surfaces.zone_surface
-    section = (
-        surfaces["flow-section"]
-        if "flow-section" in surfaces
-        else cast("zone_surface_item", surfaces.create(name="flow-section"))
-    )
-    section.zone_name.set_state(zones["air"])
     # In axisymmetry, use Fluent's own pressure, viscous and total components.
     # Save the native response shape so no interpretation is hidden by the driver.
     # The other query arguments apply to different report options.
@@ -96,7 +55,7 @@ def postprocess(
         "dict[str, object]",
         get_forces(
             option="forces",
-            wall_zones=[zones["cone"], zones["body"]],
+            wall_zones=[context.zone(wall) for wall in WALLS],
             direction_vector=[-1.0, 0.0, 0.0],
         ),
     )

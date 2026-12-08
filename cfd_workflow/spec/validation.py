@@ -69,10 +69,12 @@ def validate_mesh(data: StudyConfig) -> None:
     selections = data["selections"]
     for role, selection in selections.items():
         kind = selection.get("fluent_type")
-        if kind and kind != "fluid" and selection["kind"] != expected_wall:
-            raise ValueError(
-                f"selections.{role}.kind must be {expected_wall} for a Fluent boundary."
-            )
+        if kind:
+            expected = expected_domain if kind in {"fluid", "solid"} else expected_wall
+            if selection["kind"] != expected:
+                raise ValueError(
+                    f"selections.{role}.kind must be {expected} for Fluent zone type {kind}."
+                )
 
     for name, mesh in data["mesh"].items():
         for role in mesh.get("sizing_m", {}):

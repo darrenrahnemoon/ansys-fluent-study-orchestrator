@@ -7,7 +7,9 @@ from pathlib import Path
 import yaml
 
 from ..files import file_digest
+from ..model.serialization import restore_model
 from .definition import ResolvedDefinition
+from .object_payload import study_payload
 from .plan import Study
 from .python_config import (
     CALCULATIONS_NAME,
@@ -47,9 +49,21 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
         source_hashes[filename] = hashlib.sha256(content).hexdigest()
 
     data = validate_config(raw, path)
+    model = None
+    if resolved is not None and resolved["version"] == 2:
+        if "objects" not in resolved:
+            raise ValueError("A version 2 archive must include its study object graph.")
+        model = restore_model(resolved["objects"])
+        if validate_config(study_payload(model), path) != data:
+            raise ValueError("Resolved study objects do not match the archived vendor settings.")
     project = data["project"]
-    packaged_hook = Path(project["fluent_setup"]).name == "__init__.py"
-    hook_snapshot = "fluent_setup/__init__.py" if packaged_hook else "fluent_setup.py"
+    hook_setting = project.get("fluent_setup")
+    if not hook_setting and model is None:
+        raise ValueError("Legacy study definitions require a Fluent setup script.")
+    packaged_hook = hook_setting is not None and Path(hook_setting).name == "__init__.py"
+    hook_snapshot = None
+    if hook_setting is not None:
+        hook_snapshot = "fluent_setup/__init__.py" if packaged_hook else "fluent_setup.py"
     legacy_archive = (
         resolved is None
         and path.name in {"study.yaml", "study.toml"}
@@ -58,11 +72,15 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
     )
     archived = archive or legacy_archive
     cad = (path.parent / ("input.SLDPRT" if archived else project["cad"])).resolve(strict=True)
-    hook = (path.parent / (hook_snapshot if archived else project["fluent_setup"])).resolve(
-        strict=True
-    )
-    if not cad.is_file() or cad.suffix.casefold() != ".sldprt" or not hook.is_file():
-        raise ValueError("Provide an actual SolidWorks part and a Fluent setup script.")
+    hook = None
+    if hook_setting is not None:
+        hook_path = hook_snapshot if archived else hook_setting
+        assert hook_path is not None
+        hook = (path.parent / hook_path).resolve(strict=True)
+        if not hook.is_file():
+            raise ValueError("The Fluent setup path must point to a Python file.")
+    if not cad.is_file() or cad.suffix.casefold() != ".sldprt":
+        raise ValueError("Provide an actual SolidWorks part.")
 
     sources["input.SLDPRT"] = cad
     source_hashes["input.SLDPRT"] = file_digest(cad)
@@ -79,7 +97,8 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
         definition_files = {
             DEFINITION_FOLDER + "/" + child.relative_to(definition_root).as_posix(): child
             for child in python_sources
-            if child != hook and (not packaged_hook or not child.is_relative_to(hook.parent))
+            if child != hook
+            and (hook is None or not packaged_hook or not child.is_relative_to(hook.parent))
         }
         entry = DEFINITION_FOLDER + "/" + resolved["entry"]
         if entry not in definition_files:
@@ -93,8 +112,10 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
 
     # Copy every hook module under one canonical path. Archived hooks can use
     # relative imports from that copy when setting up or collecting a run.
-    hook_sources = {hook_snapshot: hook}
-    if packaged_hook:
+    hook_sources: dict[str, Path] = {}
+    if hook is not None and hook_snapshot is not None:
+        hook_sources[hook_snapshot] = hook
+    if packaged_hook and hook is not None:
         hook_sources = {
             "fluent_setup/" + child.relative_to(hook.parent).as_posix(): child
             for child in sorted(hook.parent.rglob("*.py"))
@@ -132,6 +153,7 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
         generated_sources=generated,
         calculations=resolved["calculations"] if resolved is not None else {},
         geometry_meshes=index_meshes(resolved) if resolved is not None else {},
+        model=model,
     )
 
 

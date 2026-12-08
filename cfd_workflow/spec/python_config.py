@@ -11,7 +11,10 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter
 
+from ..model.parameters import ParameterValues
+from ..model.study import ObjectStudy
 from .definition import MeshPlan, ResolvedDefinition, StudyDefinition
+from .object_payload import mesh_payload, study_payload
 from .plan import cad_inputs
 from .schema import OperatingPoint, StudyConfig, SweepValue
 from .validation import validate_config, validate_mesh
@@ -47,8 +50,12 @@ def resolve_python(entry: Path) -> tuple[ResolvedDefinition, dict[Path, bytes]]:
             if not callable(define):
                 raise ValueError("Define define_study() in the study module.")
             definition = define()
+            if isinstance(definition, ObjectStudy):
+                return resolve_objects(definition, entry), sources
             if not isinstance(definition, StudyDefinition):
-                raise ValueError("define_study() must return a StudyDefinition.")
+                raise ValueError(
+                    "define_study() must return an ObjectStudy or legacy StudyDefinition."
+                )
             data = validate_config(definition.config, entry)
             resolver = definition.mesh_for_geometry
             resolved: ResolvedDefinition = {
@@ -81,6 +88,27 @@ def definition_modules(root: Path) -> Iterator[Path]:
             yield child
         elif child.is_dir() and child.name.isidentifier() and (child / "__init__.py").is_file():
             yield from definition_modules(child)
+
+
+def resolve_objects(definition: ObjectStudy, entry: Path) -> ResolvedDefinition:
+    """Freeze authored objects and evaluate any mesh rule before vendor launch."""
+    model = definition.model
+    data = validate_config(study_payload(model), entry)
+    resolved: ResolvedDefinition = {
+        "version": 2,
+        "entry": entry.name,
+        "study": data,
+        "objects": model.model_dump(mode="json"),
+        "calculations": mesh_payload(model.mesh)["calculations"],
+        "geometry_meshes": [],
+    }
+    resolver = definition.mesh_for_geometry
+    if resolver is not None:
+        for values in geometry_states(data).values():
+            recipes = resolver(ParameterValues(values.copy()))
+            model.validate_mesh(recipes)
+            resolved["geometry_meshes"].append({"cad": values, "plan": mesh_payload(recipes)})
+    return RESOLVED.validate_python(resolved, strict=True)
 
 
 def geometry_states(data: StudyConfig) -> dict[tuple[SweepValue, ...], OperatingPoint]:

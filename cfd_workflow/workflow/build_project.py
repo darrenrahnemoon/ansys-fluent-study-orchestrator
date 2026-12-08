@@ -11,6 +11,7 @@ from uuid import uuid4
 from ..files import write_json
 from ..fluent.hooks import FluentHooks
 from ..fluent.setup import prepare_linked_setup
+from ..model.project import CadDriver
 from ..spec import DesignPoint, Study
 from ..workbench.design_points import design_point_requests, workbench_parameters
 from ..workbench.journal import journal
@@ -43,7 +44,7 @@ def build(
     cad_parameters = {
         key: value for key, value in study.data["parameters"].items() if value["source"] == "cad"
     }
-    if project_settings.get("cad_driver") == "solidworks":
+    if study.cad_driver is CadDriver.SOLIDWORKS:
         # Native CAD automation happens once per geometry group. Workbench still
         # owns Meshing, the operating-point inputs, and the retained design data.
         from ..solidworks import rebuild_part

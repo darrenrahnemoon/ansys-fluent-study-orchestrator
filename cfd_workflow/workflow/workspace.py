@@ -25,10 +25,10 @@ class ProjectState(TypedDict):
     refinement: str
 
 
-def snapshot_sources(study: Study, folder: Path) -> Path:
+def snapshot_sources(study: Study, folder: Path) -> Path | None:
     """Copy the exact planned input files and return the archived hook entry."""
     source = folder / "source"
-    entry = source / study.hook_snapshot
+    entry = source / study.hook_snapshot if study.hook_snapshot is not None else None
     receipt = source / "hashes.json"
     # Some runs predate hashes.json. Detect a config format mismatch before
     # copying bytes into an older source directory with a different inventory.
@@ -40,7 +40,7 @@ def snapshot_sources(study: Study, folder: Path) -> Path:
     # An older helper might still be present after a file is removed. Check
     # both Python directories so imports and provenance match the inventory.
     package_roots = [source / DEFINITION_FOLDER]
-    if entry.name == "__init__.py":
+    if entry is not None and entry.name == "__init__.py":
         package_roots.append(entry.parent)
     archived = {
         path.relative_to(source).as_posix() for root in package_roots for path in root.rglob("*.py")

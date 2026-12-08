@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import FiniteFloat
 
@@ -44,8 +44,9 @@ class GeometryMesh(TypedDict):
 
 
 class ResolvedDefinition(TypedDict):
-    version: Literal[1]
+    version: Literal[1, 2]
     entry: str
     study: StudyConfig
     calculations: dict[str, list[Calculation]]
     geometry_meshes: list[GeometryMesh]
+    objects: NotRequired[dict[str, object]]

@@ -72,10 +72,10 @@ class YamlValidationTests(unittest.TestCase):
 
     def test_nosecone_hook_validates_its_own_physics_mapping(self):
         study = load_study(self.path)
-        self.assertEqual(read_physics(study.data)["max_iterations"], 2500)
+        self.assertEqual(read_physics(study.data.get("physics")).max_iterations, 2500)
         self.path.write_text(
             self.content.replace("temperature_k: 288.15", 'temperature_k: "288.15"', 1),
             encoding="utf-8",
         )
         with self.assertRaisesRegex(ValueError, "temperature_k"):
-            read_physics(load_study(self.path).data)
+            read_physics(load_study(self.path).data.get("physics"))

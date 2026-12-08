@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -128,7 +129,7 @@ class NativeArtifactTests(unittest.TestCase):
     def test_host_journal_registers_one_baseline_and_resumes_matching_design_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            study = load_study(STUDY)
+            study = replace(load_study(STUDY), model=None)
             study.data["project"]["cad_driver"] = "workbench"
             params = [
                 SimpleNamespace(Name="P1", DisplayText="nosecone_angle", IsOutput=False),

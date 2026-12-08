@@ -6,10 +6,14 @@ import csv
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, cast
 
+from ..model.parameters import ParameterValues
+from ..model.results import SurfaceOutput
 from ..spec import OperatingPoint, Study
+from ..spec.object_payload import output_payload
 from .fields import resolve_name, wall_table
 from .graphics import save_plot
-from .hooks import FluentHooks, ZoneNames
+from .hooks import FluentHooks, StudyContext, ZoneNames
+from .native_reports import setup_result_surfaces
 
 if TYPE_CHECKING:
     from ansys.fluent.core.fields.field_data import LiveFieldData
@@ -37,11 +41,16 @@ def collect(
     # available when another recipe or the engineering report fails.
     errors = {}
     summary = {}
-    if hook.postprocess is not None:
-        try:
+    context = StudyContext(study.model, zones, ParameterValues(values)) if study.model else None
+    try:
+        if context is not None:
+            setup_result_surfaces(solver, context)
+        if context is not None and hook.postprocess_study is not None:
+            summary = hook.postprocess_study(solver, context, folder)
+        elif hook.postprocess is not None:
             summary = hook.postprocess(solver, study.data, zones, values, folder)
-        except Exception as error:
-            errors["engineering-reports"] = str(error)
+    except Exception as error:
+        errors["engineering-reports"] = str(error)
 
     if study.data.get("results", {}).get("residuals", False) and native_residual is None:
         try:
@@ -61,12 +70,20 @@ def collect(
         except Exception as error:
             errors["residuals"] = str(error)
 
-    for recipe in study.data.get("outputs", []):
-        name = recipe["name"]
+    outputs = study.model.outputs if study.model is not None else study.data.get("outputs", [])
+    for output in outputs:
+        name = output.name if isinstance(output, SurfaceOutput) else output["name"]
         try:
-            surfaces = [
-                zones[value[1:]] if value.startswith("@") else value for value in recipe["surfaces"]
-            ]
+            if isinstance(output, SurfaceOutput):
+                assert context is not None
+                surfaces = [context.surface(scope) for scope in output.surfaces]
+                recipe = output_payload(output, surfaces)
+            else:
+                recipe = output
+                surfaces = [
+                    zones[value[1:]] if value.startswith("@") else value
+                    for value in recipe["surfaces"]
+                ]
             mapped = [
                 resolve_name(field_data.surfaces(), [surface], surface) for surface in surfaces
             ]

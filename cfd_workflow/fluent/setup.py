@@ -7,10 +7,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from ..files import require_file
+from ..model.parameters import ParameterValues
+from ..model.solver.boundaries import BoundaryType
 from ..spec import OperatingPoint, Study
+from .boundaries import apply_boundaries
 from .fields import resolve_name
-from .hooks import FluentHooks, ZoneNames
+from .hooks import FluentHooks, StudyContext, ZoneNames
+from .native_reports import configure_reports
 from .session import launch_fluent
+from .solver_controls import apply_solver_controls, apply_solver_models
 
 if TYPE_CHECKING:
     from ansys.fluent.core.fields.field_data import LiveFieldData
@@ -59,15 +64,31 @@ def configure(
     # A live Solver constructs LiveFieldData. The session annotation is the
     # more general FieldDataSource, which omits the surface metadata helpers.
     names = cast("LiveFieldData", solver.fields.field_data).surfaces()
-    fluid_names = setup.cell_zone_conditions.fluid.get_object_names()
+    cell_zone_types = {BoundaryType.FLUID, BoundaryType.SOLID}
+    if study.model is not None:
+        selections = [
+            (scope.id, list(scope.selection.names), boundary.zone_type.value)
+            for boundary in study.model.boundaries
+            for scope in boundary.scopes
+        ]
+    else:
+        selections = [
+            (role, selection["names"], selection["fluent_type"])
+            for role, selection in study.data["selections"].items()
+            if "fluent_type" in selection
+        ]
     resolved = {}
-    for role, selection in study.data["selections"].items():
-        kind = selection.get("fluent_type")
+    for role, aliases, kind in selections:
         if not kind:
             continue
-        zone = resolve_name(fluid_names if kind == "fluid" else names, selection["names"], role)
+        available = names
+        if kind == BoundaryType.FLUID:
+            available = setup.cell_zone_conditions.fluid.get_object_names()
+        elif kind == BoundaryType.SOLID:
+            available = setup.cell_zone_conditions.solid.get_object_names()
+        zone = resolve_name(available, aliases, role)
         resolved[role] = zone
-        if kind != "fluid":
+        if kind not in cell_zone_types:
             collection = cast("NamedObject[Group]", getattr(boundaries, kind.replace("-", "_")))
             if zone not in collection.get_object_names():
                 # The generated stub resolves 'list' to a Fluent command class.
@@ -88,7 +109,23 @@ def configure(
             expression = cast("named_expressions_item", expressions.create(name=name))
             expression.definition.set_state(parameter_expression(baseline[role], parameter))
             expression.input_parameter.set_state(True)
-    hook.configure(solver, study.data, resolved)
+    if study.model is not None:
+        context = StudyContext(study.model, resolved, ParameterValues(baseline))
+        controls = study.model.solver
+        if controls is not None:
+            apply_solver_models(solver, controls)
+        if hook.configure_study is not None:
+            hook.configure_study(solver, context)
+        elif hook.configure is not None:
+            hook.configure(solver, study.data, resolved)
+        apply_boundaries(solver, context)
+        if controls is not None:
+            apply_solver_controls(solver, controls)
+        configure_reports(solver, context)
+    elif hook.configure is not None:
+        hook.configure(solver, study.data, resolved)
+    else:
+        raise ValueError("This legacy study requires a configure(solver, spec, zones) hook.")
     # PyFluent binds the generated TUI class to a callable menu item at runtime.
     cast("TUIMethod", solver.tui.mesh.check)()
     return resolved

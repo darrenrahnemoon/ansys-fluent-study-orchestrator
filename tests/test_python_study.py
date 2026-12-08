@@ -36,7 +36,8 @@ class PythonStudyTests(unittest.TestCase):
         plan = make_mesh_plan(Quantity(127, "mm"), height)
         self.assertEqual(plan, make_mesh_plan(Quantity(0.127, "m"), height))
         doubled = make_mesh_plan(Quantity(254, "mm"), height)
-        self.assertEqual(doubled["recipes"]["medium"]["size_m"], 0.048)
+        medium = next(recipe for recipe in doubled if recipe.id == "medium")
+        self.assertEqual(medium.global_size.to("m").value, 0.048)
         with self.assertRaisesRegex(ValueError, "finite positive length"):
             make_mesh_plan(Quantity(0, "mm"), height)
         with self.assertRaises(IncompatibleDimensions):

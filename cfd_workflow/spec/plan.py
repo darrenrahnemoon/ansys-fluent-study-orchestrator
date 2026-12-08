@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from ..model.project import CadDriver
+from ..model.study import StudyModel
 from .definition import Calculation, MeshPlan
 from .schema import DesignPoint, OperatingPoint, StudyConfig, SweepValue
 
@@ -16,18 +18,27 @@ class Study:
     path: Path
     data: StudyConfig
     cad: Path
-    hook: Path
+    hook: Path | None
     fingerprint: str
     sources: dict[str, Path]
     source_hashes: dict[str, str]
-    hook_snapshot: str
+    hook_snapshot: str | None
     generated_sources: dict[str, bytes] = field(default_factory=dict)
     calculations: dict[str, list[Calculation]] = field(default_factory=dict)
     geometry_meshes: dict[tuple[SweepValue, ...], MeshPlan] = field(default_factory=dict)
+    model: StudyModel | None = None
 
     @property
     def dimension(self) -> Literal[2, 3]:
+        if self.model is not None:
+            return self.model.project.dimension.spatial
         return 3 if self.data["project"]["dimension"] == "3d" else 2
+
+    @property
+    def cad_driver(self) -> CadDriver:
+        if self.model is not None:
+            return self.model.project.cad_driver
+        return CadDriver(self.data["project"].get("cad_driver", CadDriver.WORKBENCH))
 
     def points(self, smoke: bool) -> list[DesignPoint]:
         """Assign stable point IDs in the order sent to Workbench."""
@@ -63,7 +74,7 @@ class Study:
         """
         if not points or not cad_inputs(self.data, points[0]["values"]):
             return {"": points}
-        if self.data["project"].get("cad_driver", "workbench") == "workbench":
+        if self.cad_driver is CadDriver.WORKBENCH:
             baseline = self.mesh_plan(points[0]["values"])["recipes"]
             if all(self.mesh_plan(point["values"])["recipes"] == baseline for point in points):
                 return {"": points}

@@ -1,17 +1,16 @@
-"""Validate the study-specific physics values consumed by the nosecone hooks."""
+"""Validate the example-specific settings shared by its Fluent hooks."""
 
-from typing import Annotated, TypedDict
+from typing import Annotated
 
-from pydantic import Field, PositiveInt, TypeAdapter, ValidationError, with_config
+from pydantic import Field, PositiveInt
 
-from cfd_workflow.spec import StudyConfig
+from cfd_workflow.model.types import DefinitionModel
 
 type PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 type NonnegativeFinite = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
-@with_config(extra="forbid")
-class NoseconePhysics(TypedDict):
+class NoseconePhysics(DefinitionModel):
     pressure_pa: PositiveFinite
     temperature_k: PositiveFinite
     diameter_m: PositiveFinite
@@ -23,16 +22,6 @@ class NoseconePhysics(TypedDict):
     energy_residual_limit: PositiveFinite
 
 
-PHYSICS_CONFIG: TypeAdapter[NoseconePhysics] = TypeAdapter(NoseconePhysics)
-
-
-def read_physics(spec: StudyConfig) -> NoseconePhysics:
-    """Check this study's physics mapping before writing settings to Fluent."""
-    if "physics" not in spec:
-        raise ValueError("The nosecone study requires a physics mapping.")
-    # The workflow leaves physics keys open so a different study can define
-    # its own schema. Both nosecone hooks use this adapter to enforce ours.
-    try:
-        return PHYSICS_CONFIG.validate_python(spec["physics"], strict=True)
-    except ValidationError as error:
-        raise ValueError(f"Invalid nosecone physics configuration\n{error}") from error
+def read_physics(settings: object) -> NoseconePhysics:
+    """Restore the typed example settings from the archived hook payload."""
+    return NoseconePhysics.model_validate(settings, strict=True)

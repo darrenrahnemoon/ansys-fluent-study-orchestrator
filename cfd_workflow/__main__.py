@@ -7,6 +7,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
+from .commands import WorkflowCommand
 from .spec import load_study
 from .spec.plan import cad_inputs
 from .spec.python_config import RESOLVED_NAME
@@ -16,7 +17,7 @@ DEFAULT_STUDY = Path("studies/nosecone/study.py")
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan", "build", "run", "collect"])
+    parser.add_argument("command", type=WorkflowCommand, choices=list(WorkflowCommand))
     parser.add_argument("--study", type=Path, help=f"Study definition (default: {DEFAULT_STUDY}).")
     parser.add_argument("--output", type=Path, default=Path("runs"))
     parser.add_argument(
@@ -43,9 +44,9 @@ def main() -> int:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        if args.run_root and args.command not in {"run", "collect"}:
+        if args.run_root and args.command not in {WorkflowCommand.RUN, WorkflowCommand.COLLECT}:
             raise ValueError("--run-root is available for run and collect.")
-        if args.show_calculations and args.command != "plan":
+        if args.show_calculations and args.command != WorkflowCommand.PLAN:
             raise ValueError("--show-calculations is available for plan.")
         run_root = args.run_root.resolve(strict=True) if args.run_root else None
         study_path = args.study
@@ -73,12 +74,12 @@ def main() -> int:
             / project["name"]
             / (study.fingerprint[:12] + ("-smoke" if args.smoke else "-matrix"))
         )
-        if args.command == "validate":
+        if args.command == WorkflowCommand.VALIDATE:
             print(
                 f"Validated {project['name']}: {study.dimension}D, {len(points)} points per recipe, {len(recipes)} mesh recipes."
             )
             return 0
-        if args.command == "plan":
+        if args.command == WorkflowCommand.PLAN:
             calculations = {}
             if args.show_calculations:
                 # Associative CAD points can share a project. Report each
@@ -132,8 +133,9 @@ def main() -> int:
                 for geometry_group, group in geometry_groups.items():
                     folder = root / recipe / geometry_group
                     try:
-                        needs_client = args.command == "run" or (
-                            args.command == "build" and not (folder / "project.json").is_file()
+                        needs_client = args.command == WorkflowCommand.RUN or (
+                            args.command == WorkflowCommand.BUILD
+                            and not (folder / "project.json").is_file()
                         )
                         if needs_client and client is None:
                             client = session.enter_context(workbench(study, root, args))
