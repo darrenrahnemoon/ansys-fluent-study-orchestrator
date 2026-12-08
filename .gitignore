@@ -1,0 +1,19 @@
+/.venv/
+/.uv-cache/
+/runs/
+__pycache__/
+*.pyc
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+
+# SolidWorks creates ~$ files while parts, assemblies, and drawings are open.
+~$*.[sS][lL][dD][pP][rR][tT]
+~$*.[sS][lL][dD][aA][sS][mM]
+~$*.[sS][lL][dD][dD][rR][wW]
+
+# AutoRecover snapshots and automatic backups saved beside CAD documents.
+*.[sS][wW][aA][rR]
+Backup*of *.[sS][lL][dD][pP][rR][tT]
+Backup*of *.[sS][lL][dD][aA][sS][mM]
+Backup*of *.[sS][lL][dD][dD][rR][wW]

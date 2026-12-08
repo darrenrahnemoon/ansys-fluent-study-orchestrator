@@ -1,0 +1,74 @@
+"""Translate study inputs into Workbench expressions and request native updates."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
+
+from ..files import write_json
+from ..fluent.setup import parameter_expression
+from ..spec import DesignPoint, ParameterConfig, Study
+from .journal import journal
+
+if TYPE_CHECKING:
+    from ansys.workbench.core.public_api import ClientWrapper
+
+    from ..workflow.workspace import ProjectState
+
+LOG = logging.getLogger(__name__)
+
+
+class DesignPointRequest(DesignPoint, TypedDict):
+    expressions: dict[str, str]
+
+
+def run_design_points(
+    client: ClientWrapper, study: Study, state: ProjectState, points: list[DesignPoint]
+) -> None:
+    attempt = Path(state["project"]).parent
+    # Ansys owns update scheduling and the entire associative regeneration chain.
+    LOG.info("Updating up to %s native design points in %s", len(points), state["project"])
+    response = attempt / "design-points.json"
+    try:
+        updated = journal(
+            client,
+            attempt,
+            "update",
+            response_path=response,
+            system=state["system"],
+            parameters=workbench_parameters(study),
+            points=design_point_requests(study, points),
+            parameter_table=str(attempt / "parameter-set.csv"),
+        )
+    except Exception as error:
+        # The journal saves the design point states in its finally block. Keep
+        # attempting collection so an unrelated failed design cannot hide results.
+        write_json(attempt / "update-failure.json", {"error": str(error)})
+        LOG.warning("Workbench update reported an error: %s", error)
+    else:
+        write_json(response, updated)
+        (attempt / "update-failure.json").unlink(missing_ok=True)
+
+
+def design_point_requests(study: Study, points: list[DesignPoint]) -> list[DesignPointRequest]:
+    # Retain the numeric values for validation and reporting. Workbench also
+    # needs its native text expression for each parameter, including units.
+    parameters = workbench_parameters(study)
+    return [
+        {
+            **point,
+            "expressions": {
+                role: parameter_expression(point["values"][role], parameter)
+                for role, parameter in parameters.items()
+            },
+        }
+        for point in points
+    ]
+
+
+def workbench_parameters(study: Study) -> dict[str, ParameterConfig]:
+    parameters = study.data["parameters"]
+    if study.data["project"].get("cad_driver") == "solidworks":
+        return {key: value for key, value in parameters.items() if value["source"] == "fluent"}
+    return parameters
