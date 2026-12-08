@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 from ..files import write_json
@@ -15,6 +14,7 @@ from .journal import journal
 if TYPE_CHECKING:
     from ansys.workbench.core.public_api import ClientWrapper
 
+    from ..workflow.layout import AttemptLayout
     from ..workflow.workspace import ProjectState
 
 LOG = logging.getLogger(__name__)
@@ -25,31 +25,37 @@ class DesignPointRequest(DesignPoint, TypedDict):
 
 
 def run_design_points(
-    client: ClientWrapper, study: Study, state: ProjectState, points: list[DesignPoint]
+    client: ClientWrapper,
+    study: Study,
+    attempt: AttemptLayout,
+    state: ProjectState,
+    points: list[DesignPoint],
 ) -> None:
-    attempt = Path(state["project"]).parent
+    solve = attempt.stage("solve")
     # Ansys owns update scheduling and the entire associative regeneration chain.
-    LOG.info("Updating up to %s native design points in %s", len(points), state["project"])
-    response = attempt / "design-points.json"
+    LOG.info(
+        "Updating up to %s native design points in %s", len(points), attempt.asset(state["project"])
+    )
+    response = solve / "design-points.json"
     try:
         updated = journal(
             client,
-            attempt,
+            attempt.stage("workbench"),
             "update",
             response_path=response,
             system=state["system"],
             parameters=workbench_parameters(study),
             points=design_point_requests(study, points),
-            parameter_table=str(attempt / "parameter-set.csv"),
+            parameter_table=str(solve / "parameter-set.csv"),
         )
     except Exception as error:
         # The journal saves the design point states in its finally block. Keep
         # attempting collection so an unrelated failed design cannot hide results.
-        write_json(attempt / "update-failure.json", {"error": str(error)})
+        write_json(solve / "update-failure.json", {"error": str(error)})
         LOG.warning("Workbench update reported an error: %s", error)
     else:
         write_json(response, updated)
-        (attempt / "update-failure.json").unlink(missing_ok=True)
+        (solve / "update-failure.json").unlink(missing_ok=True)
 
 
 def design_point_requests(study: Study, points: list[DesignPoint]) -> list[DesignPointRequest]:

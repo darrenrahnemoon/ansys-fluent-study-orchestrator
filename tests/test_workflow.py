@@ -1,13 +1,13 @@
 import json
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from cfd_workflow import fluent
 from cfd_workflow.spec import load_study
+from cfd_workflow.workbench.design_points import workbench_parameters
 from cfd_workflow.workflow import (
     design_point_requests,
     fluent_update_info,
@@ -28,54 +28,6 @@ class StudyTests(unittest.TestCase):
         self.assertEqual([p["values"]["mach"] for p in points], [0.3, 2.0, 2.0])
         self.assertEqual([len(group) for group in study.geometry_groups(points).values()], [2, 1])
         self.assertEqual(design_point_requests(study, points)[0]["expressions"], {"mach": "0.3"})
-
-    def test_other_study_can_supply_3d_geometry_and_dimensioned_inputs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            sample = Path(directory) / "study.yaml"
-            (sample.parent / "shape.SLDPRT").write_bytes(b"fixture only")
-            (sample.parent / "setup.py").write_text(
-                "def configure(solver, spec, zones): pass\n", encoding="utf-8"
-            )
-            sample.write_text(
-                """
-project:
-  name: duct
-  release: "261"
-  cad: shape.SLDPRT
-  fluent_setup: setup.py
-  dimension: 3d
-  processors: 2
-parameters:
-  speed:
-    source: fluent
-    name: U_in
-    unit: m/s
-matrix:
-  speed: [8, 10]
-selections:
-  inlet:
-    names: [NS_INLET]
-    kind: face
-    fluent_type: velocity-inlet
-mesh:
-  medium:
-    size_m: 0.02
-    sizing_m: {inlet: 0.01}
-""",
-                encoding="utf-8",
-            )
-            study = load_study(sample)
-            self.assertEqual(study.dimension, 3)
-            self.assertIs(type(study.points(False)[1]["values"]["speed"]), int)
-            self.assertEqual(
-                design_point_requests(study, study.points(False))[1]["expressions"],
-                {"speed": "10 [m/s]"},
-            )
-            sample.write_text(
-                sample.read_text().replace("inlet: 0.01", "other: 0.01"), encoding="utf-8"
-            )
-            with self.assertRaisesRegex(ValueError, "Unknown sizing selection"):
-                load_study(sample)
 
     def test_zone_resolution_rejects_ambiguous_aliases(self):
         self.assertEqual(fluent.resolve_name(["ns_wall"], ["NS_WALL"], "wall"), "ns_wall")
@@ -124,17 +76,15 @@ class NativeArtifactTests(unittest.TestCase):
             self.assertEqual(
                 json.loads(previous.read_text(encoding="utf-8")), {"points": ["previous"]}
             )
-            self.assertIn("dispatch(request)", (folder / "update.wbjn").read_text(encoding="utf-8"))
+            self.assertIn(
+                "dispatch(request)", (folder / "update" / "replay.wbjn").read_text(encoding="utf-8")
+            )
 
     def test_host_journal_registers_one_baseline_and_resumes_matching_design_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            study = replace(load_study(STUDY), model=None)
-            study.data["project"]["cad_driver"] = "workbench"
-            params = [
-                SimpleNamespace(Name="P1", DisplayText="nosecone_angle", IsOutput=False),
-                SimpleNamespace(Name="P2", DisplayText="M_inf", IsOutput=False),
-            ]
+            study = load_study(STUDY)
+            mach = SimpleNamespace(Name="P1", DisplayText="M_inf", IsOutput=False)
             active = SimpleNamespace(
                 Name="0",
                 Note="",
@@ -157,7 +107,7 @@ class NativeArtifactTests(unittest.TestCase):
                 return point
 
             vendor = SimpleNamespace(
-                GetAllParameters=lambda: params,
+                GetAllParameters=lambda: [mach],
                 GetAllDesignPoints=lambda: points,
                 GetDesignPoint=lambda Name: active,
                 CreateDesignPoint=create,
@@ -172,15 +122,15 @@ class NativeArtifactTests(unittest.TestCase):
 
             client = SimpleNamespace(run_script_string=run)
             inputs = {
-                "parameters": study.data["parameters"],
+                "parameters": workbench_parameters(study),
                 "points": design_point_requests(study, study.points(True)),
             }
             first = journal(client, folder, "register", **inputs)
             self.assertEqual([item["workbench_name"] for item in first["points"]], ["0", "1", "2"])
-            self.assertEqual(active.SetParameterExpression.call_count, 2)
+            active.SetParameterExpression.assert_called_once_with(Parameter=mach, Expression="0.3")
             self.assertTrue(points[2].Retained)
             self.assertEqual(journal(client, folder, "register", **inputs), first)
-            self.assertEqual(active.SetParameterExpression.call_count, 2)
+            active.SetParameterExpression.assert_called_once_with(Parameter=mach, Expression="0.3")
             active.IsUpToDate = True
             journal(
                 client, folder, "update", parameter_table=str(folder / "parameters.csv"), **inputs

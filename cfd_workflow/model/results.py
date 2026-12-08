@@ -7,7 +7,7 @@ from pydantic import BeforeValidator, Field, PlainSerializer, PositiveInt, Valid
 
 from .geometry import CadScope, Scope, ScopeRef
 from .solver.boundaries import Direction
-from .types import DefinitionModel, Identifier
+from .types import DefinitionModel, Identifier, NonBlank
 
 
 class ScalarField(StrEnum):
@@ -22,7 +22,7 @@ class ScalarField(StrEnum):
 class CustomField(DefinitionModel):
     """A Fluent field supplied by the vendor or created in a study hook."""
 
-    name: str
+    name: NonBlank
 
 
 class SurfaceKind(StrEnum):
@@ -33,7 +33,7 @@ class SurfaceKind(StrEnum):
 class ZoneSurface(DefinitionModel):
     id: Identifier
     kind: Literal[SurfaceKind.ZONE] = SurfaceKind.ZONE
-    name: str
+    name: NonBlank
     scope: ScopeRef
 
 
@@ -42,7 +42,7 @@ class NamedSurface(DefinitionModel):
 
     id: Identifier
     kind: Literal[SurfaceKind.NATIVE] = SurfaceKind.NATIVE
-    name: str
+    name: NonBlank
 
 
 type ResultSurface = Annotated[ZoneSurface | NamedSurface, Field(discriminator="kind")]
@@ -81,7 +81,7 @@ class SurfaceOutput(DefinitionModel):
 class Contour(SurfaceOutput):
     kind: Literal[OutputKind.CONTOUR] = OutputKind.CONTOUR
     field: FieldRef
-    view: str | None = None
+    view: NonBlank | None = None
 
 
 class VectorScale(DefinitionModel):
@@ -92,13 +92,13 @@ class VectorScale(DefinitionModel):
 class VectorPlot(SurfaceOutput):
     kind: Literal[OutputKind.VECTOR] = OutputKind.VECTOR
     field: FieldRef | None = None
-    view: str | None = None
+    view: NonBlank | None = None
     skip: int = Field(default=0, ge=0)
     scale: VectorScale | None = None
 
 
 class Column(DefinitionModel):
-    name: str
+    name: NonBlank
     field: FieldRef
 
 

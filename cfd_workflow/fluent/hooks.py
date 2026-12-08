@@ -16,16 +16,11 @@ from ..model.geometry import CadScope
 from ..model.parameters import Number, Parameter, ParameterValues
 from ..model.results import NamedSurface, ZoneSurface
 from ..model.study import StudyModel
-from ..spec import OperatingPoint, StudyConfig
 
 if TYPE_CHECKING:
     from ansys.fluent.core.solver.session.solver import Solver
 
 type ZoneNames = dict[str, str]
-type ConfigureHook = Callable[[Solver, StudyConfig, ZoneNames], None]
-type PostprocessHook = Callable[
-    [Solver, StudyConfig, ZoneNames, OperatingPoint, Path], dict[str, object]
-]
 type ConfigureStudyHook = Callable[[Solver, StudyContext], None]
 type PostprocessStudyHook = Callable[[Solver, StudyContext, Path], dict[str, object]]
 
@@ -52,8 +47,6 @@ class StudyContext:
 class FluentHooks:
     """Callables supplied by a study's Python setup file."""
 
-    configure: ConfigureHook | None = None
-    postprocess: PostprocessHook | None = None
     configure_study: ConfigureStudyHook | None = None
     postprocess_study: PostprocessStudyHook | None = None
 
@@ -82,22 +75,15 @@ def load_hooks(entry: Path | None) -> Iterator[FluentHooks]:
             namespace = vars(module)
         else:
             namespace = run_path(str(entry))
-        configure = namespace.get("configure")
-        configure_study = namespace.get("configure_study")
-        if not callable(configure) and not callable(configure_study):
-            raise ValueError(
-                f"{entry} must define configure_study(solver, context) or configure(solver, spec, zones)."
-            )
-        postprocess = namespace.get("postprocess")
-        postprocess_study = namespace.get("postprocess_study")
-        for name in ("configure", "configure_study", "postprocess", "postprocess_study"):
-            if name in namespace and not callable(namespace[name]):
-                raise ValueError(f"{entry} must define {name} as a callable when present.")
+        configure = namespace.get("configure_study")
+        if not callable(configure):
+            raise ValueError(f"{entry} must define configure_study(solver, context).")
+        postprocess = namespace.get("postprocess_study")
+        if "postprocess_study" in namespace and not callable(postprocess):
+            raise ValueError(f"{entry} must define postprocess_study as a callable when present.")
         yield FluentHooks(
-            cast("ConfigureHook | None", configure),
-            cast("PostprocessHook | None", postprocess),
-            cast("ConfigureStudyHook | None", configure_study),
-            cast("PostprocessStudyHook | None", postprocess_study),
+            configure_study=cast("ConfigureStudyHook", configure),
+            postprocess_study=cast("PostprocessStudyHook | None", postprocess),
         )
     finally:
         for name in tuple(sys.modules):

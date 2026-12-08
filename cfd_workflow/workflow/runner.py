@@ -1,74 +1,112 @@
-"""Decide which stages to run for one geometry group and mesh recipe."""
+"""Decide which stages to run for one case and protect the selected attempt."""
 
 from __future__ import annotations
 
-import json
 import logging
 from argparse import Namespace
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
+
+from pydantic import TypeAdapter
 
 from ..commands import WorkflowCommand
 from ..files import write_json
 from ..fluent.hooks import load_hooks
-from ..spec import DesignPoint, Study
+from ..spec import Study
 from ..workbench.design_points import run_design_points
 from ..workbench.journal import journal
 from .build_project import build
 from .collect import collect_design_points
-from .workspace import ProjectState, run_lock, snapshot_sources
+from .layout import CaseLayout, RunLayout
+from .run_plan import CasePlan
+from .workspace import CaseState, run_lock
 
 if TYPE_CHECKING:
     from ansys.workbench.core.public_api import ClientWrapper
 
 LOG = logging.getLogger(__name__)
+CASE_STATE: TypeAdapter[CaseState] = TypeAdapter(CaseState)
+
+
+def read_case(case: CaseLayout, plan: CasePlan) -> CaseState:
+    if case.manifest.exists():
+        state = CASE_STATE.validate_json(case.manifest.read_bytes(), strict=True)
+        if state["id"] != plan["id"] or state["metadata"] != plan["metadata"]:
+            raise ValueError(f"The saved case does not match the run plan: {case.manifest}")
+        if (state["active_attempt"] is None) != ("project" not in state):
+            raise ValueError(f"The selected attempt is incomplete: {case.manifest}")
+        return state
+    return {"id": plan["id"], "metadata": plan["metadata"], "active_attempt": None}
 
 
 def execute(
     study: Study,
-    folder: Path,
-    recipe: str,
-    points: list[DesignPoint],
+    layout: RunLayout,
+    plan: CasePlan,
+    hook_entry: Path | None,
     args: Namespace,
     client: ClientWrapper | None,
 ) -> None:
-    """Persist one project per native mesh recipe and resume completed stages."""
-    # A group has one native project and one manifest, even though a study
-    # can contain several independently executable geometry and mesh groups.
-    with run_lock(folder):
-        if args.command == WorkflowCommand.COLLECT and not (folder / "project.json").exists():
-            raise RuntimeError(f"No built project exists for {recipe}. Run build or run first.")
-        # Load the source snapshot even when collecting an existing project.
-        # Its archived physics and reports are part of the run's input contract.
-        with load_hooks(snapshot_sources(study, folder)) as hook:
-            manifest = folder / "project.json"
-            state: ProjectState | None
-            if manifest.exists():
-                state = json.loads(manifest.read_text(encoding="utf-8"))
-            else:
-                state = None
+    """Publish a native attempt only after it is ready for updates or collection."""
+    case = layout.case(plan["id"])
+    with run_lock(case.root):
+        state = read_case(case, plan)
+        active = state["active_attempt"]
+        if args.command == WorkflowCommand.COLLECT and active is None:
+            raise RuntimeError(f"No built project exists for {plan['id']}. Run build or run first.")
+        with load_hooks(hook_entry) as hook:
             if args.command in {WorkflowCommand.BUILD, WorkflowCommand.RUN}:
-                needs_build = state is None
+                needs_build = active is None
                 if needs_build or args.command == WorkflowCommand.RUN:
                     assert client is not None
+                    active = active or uuid4().hex[:8]
+                    attempt = case.attempt(active)
                     try:
                         if needs_build:
-                            state = build(client, study, folder, recipe, points, hook)
-                            write_json(manifest, state)
-                        if args.command == WorkflowCommand.RUN:
+                            attempt.root.mkdir(parents=True)
+                            write_json(case.manifest, state)
+                            receipt = attempt.root / "attempt.json"
+                            write_json(receipt, {"status": "building"})
+                            try:
+                                recipe = plan["metadata"]["refinement"]
+                                if not isinstance(recipe, str):
+                                    raise ValueError(
+                                        "The Workbench case needs a mesh refinement ID."
+                                    )
+                                project = build(
+                                    client,
+                                    study,
+                                    layout.inputs,
+                                    attempt,
+                                    recipe,
+                                    plan["points"],
+                                    hook,
+                                )
+                            except Exception as error:
+                                write_json(receipt, {"status": "failed", "error": str(error)})
+                                raise
+                            write_json(receipt, {"status": "built"})
+                            state["active_attempt"] = active
+                            state["project"] = project
+                            write_json(case.manifest, state)
+                        if args.command == WorkflowCommand.RUN and "project" in state:
                             if not needs_build:
                                 journal(
                                     client,
-                                    Path(state["project"]).parent,
+                                    attempt.stage("workbench"),
                                     "open",
-                                    project=state["project"],
+                                    project=str(attempt.asset(state["project"]["project"])),
                                 )
-                            run_design_points(client, study, state, points)
+                            run_design_points(
+                                client, study, attempt, state["project"], plan["points"]
+                            )
                     finally:
-                        # Close the project's editors and release its files before
-                        # postprocessing while keeping the Workbench service alive.
-                        journal(client, folder, "reset")
-            assert state is not None
+                        # Release the native project before reading retained data.
+                        journal(client, attempt.stage("workbench"), "reset")
+            assert active is not None and "project" in state
+            attempt = case.attempt(active)
+            project = state["project"]
             if args.command in {WorkflowCommand.RUN, WorkflowCommand.COLLECT}:
-                collect_design_points(study, state, hook)
-            LOG.info("Workbench project: %s", state["project"])
+                collect_design_points(study, case, attempt, project, hook)
+            LOG.info("Workbench project: %s", attempt.asset(project["project"]))

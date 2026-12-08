@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import csv
 import math
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from ..model.results import Column, CustomField, FieldRef
 
 if TYPE_CHECKING:
     from ansys.fluent.core.fields.field_data import LiveFieldData
 
 
 def wall_table(
-    field_data: LiveFieldData, path: Path, fields: Mapping[str, str], surfaces: list[str]
+    field_data: LiveFieldData, path: Path, fields: tuple[Column, ...], surfaces: list[str]
 ) -> None:
     """Export face-centred boundary values with their actual Fluent coordinates."""
     import numpy as np
@@ -31,22 +33,22 @@ def wall_table(
         SurfaceFieldDataRequest(surfaces=[*surfaces], data_types=[SurfaceDataType.FacesCentroid])
     )
     values = {
-        column: field_data.get_field_data(
+        column.name: field_data.get_field_data(
             ScalarFieldDataRequest(
                 surfaces=[*surfaces],
-                field_name=resolve_field(field_data, field),
+                field_name=resolve_field(field_data, column.field),
                 node_value=False,
                 boundary_value=True,
             )
         )
-        for column, field in fields.items()
+        for column in fields
     }
     # Publish the table only after checking the full column alignment.
     # Keeping partial writes separate leaves a previous valid CSV available.
     temporary = path.with_suffix(".tmp")
     with temporary.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["zone", "x_m", "y_m", "z_m", *fields])
+        writer.writerow(["zone", "x_m", "y_m", "z_m", *values])
         for zone in surfaces:
             surface = geometry[zone]
             if not isinstance(surface, SurfaceData) or surface.face_centroids is None:
@@ -80,8 +82,10 @@ def resolve_name(available: Iterable[str], configured: list[str], role: str) -> 
     return matches[0]
 
 
-def resolve_field(field_data: LiveFieldData, requested: str) -> str:
-    # Prefer the native field key, then require a unique display-name match.
+def resolve_field(field_data: LiveFieldData, field: FieldRef) -> str:
+    # Convert the study's field at the Fluent boundary. A declaration can
+    # supply the native field key or the display name shown in Fluent.
+    requested = field.name if isinstance(field, CustomField) else field.value
     fields = field_data.scalar_fields()
     if requested in fields:
         return requested

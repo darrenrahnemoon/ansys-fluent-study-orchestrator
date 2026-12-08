@@ -1,7 +1,7 @@
 """Expand a validated matrix into the geometry groups the driver can execute."""
 
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -23,22 +23,18 @@ class Study:
     sources: dict[str, Path]
     source_hashes: dict[str, str]
     hook_snapshot: str | None
-    generated_sources: dict[str, bytes] = field(default_factory=dict)
-    calculations: dict[str, list[Calculation]] = field(default_factory=dict)
-    geometry_meshes: dict[tuple[SweepValue, ...], MeshPlan] = field(default_factory=dict)
-    model: StudyModel | None = None
+    generated_sources: dict[str, bytes]
+    calculations: dict[str, list[Calculation]]
+    geometry_meshes: dict[tuple[SweepValue, ...], MeshPlan]
+    model: StudyModel
 
     @property
     def dimension(self) -> Literal[2, 3]:
-        if self.model is not None:
-            return self.model.project.dimension.spatial
-        return 3 if self.data["project"]["dimension"] == "3d" else 2
+        return self.model.project.dimension.spatial
 
     @property
     def cad_driver(self) -> CadDriver:
-        if self.model is not None:
-            return self.model.project.cad_driver
-        return CadDriver(self.data["project"].get("cad_driver", CadDriver.WORKBENCH))
+        return self.model.project.cad_driver
 
     def points(self, smoke: bool) -> list[DesignPoint]:
         """Assign stable point IDs in the order sent to Workbench."""

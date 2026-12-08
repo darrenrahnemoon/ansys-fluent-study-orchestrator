@@ -4,13 +4,14 @@ import argparse
 import json
 import logging
 import sys
-from contextlib import ExitStack
 from pathlib import Path
 
 from .commands import WorkflowCommand
 from .spec import load_study
 from .spec.plan import cad_inputs
-from .spec.python_config import RESOLVED_NAME
+from .workflow.driver import drive_run
+from .workflow.layout import RunLayout
+from .workflow.run_plan import plan_cases, read_run
 
 DEFAULT_STUDY = Path("studies/nosecone/study.py")
 
@@ -50,19 +51,27 @@ def main() -> int:
             raise ValueError("--show-calculations is available for plan.")
         run_root = args.run_root.resolve(strict=True) if args.run_root else None
         study_path = args.study
-        if study_path is None and run_root is not None:
-            # Every group verifies the same inventory before opening its project.
-            archived = sorted(run_root.glob(f"*/source/{RESOLVED_NAME}"))
-            archived += sorted(run_root.glob(f"*/*/source/{RESOLVED_NAME}"))
-            study_path = next(
-                (entry for entry in archived if entry.with_name("hashes.json").is_file()), None
-            )
-        study = load_study(study_path or DEFAULT_STUDY, allow_legacy_toml=run_root is not None)
-        points = study.points(args.smoke)
+        saved = read_run(RunLayout(run_root)) if run_root is not None else None
+        if saved is not None and args.smoke and not saved["smoke"]:
+            raise ValueError("The saved run uses the full matrix.")
+        smoke = saved["smoke"] if saved is not None else args.smoke
+        if study_path is None and run_root is not None and saved is not None:
+            study_path = RunLayout(run_root).inputs / saved["input_file"]
+        study = load_study(study_path or DEFAULT_STUDY)
+        points = study.points(smoke)
         geometry_groups = study.geometry_groups(points)
         configured = study.data["mesh"]
         recipes = list(
-            dict.fromkeys(args.refinement or (list(configured)[:1] if args.smoke else configured))
+            dict.fromkeys(
+                args.refinement
+                or (
+                    [str(case["metadata"]["refinement"]) for case in saved["cases"]]
+                    if saved is not None
+                    else list(configured)[:1]
+                    if smoke
+                    else configured
+                )
+            )
         )
         if missing := set(recipes) - configured.keys():
             raise ValueError(
@@ -72,8 +81,9 @@ def main() -> int:
         root = run_root or (
             args.output.resolve()
             / project["name"]
-            / (study.fingerprint[:12] + ("-smoke" if args.smoke else "-matrix"))
+            / (study.fingerprint[:12] + ("-smoke" if smoke else "-matrix"))
         )
+        cases = plan_cases(study, geometry_groups, recipes)
         if args.command == WorkflowCommand.VALIDATE:
             print(
                 f"Validated {project['name']}: {study.dimension}D, {len(points)} points per recipe, {len(recipes)} mesh recipes."
@@ -116,6 +126,14 @@ def main() -> int:
                             for name, group in geometry_groups.items()
                         },
                         "points": points,
+                        "cases": [
+                            {
+                                "id": case["id"],
+                                "metadata": case["metadata"],
+                                "points": [point["id"] for point in case["points"]],
+                            }
+                            for case in cases
+                        ],
                         **calculations,
                     },
                     indent=2,
@@ -124,26 +142,7 @@ def main() -> int:
             return 0
         if sys.platform != "win32":
             raise RuntimeError("The associative SolidWorks Workbench workflow runs on Windows.")
-        from .workflow import execute, workbench
-
-        failures = 0
-        with ExitStack() as session:
-            client = None
-            for recipe in recipes:
-                for geometry_group, group in geometry_groups.items():
-                    folder = root / recipe / geometry_group
-                    try:
-                        needs_client = args.command == WorkflowCommand.RUN or (
-                            args.command == WorkflowCommand.BUILD
-                            and not (folder / "project.json").is_file()
-                        )
-                        if needs_client and client is None:
-                            client = session.enter_context(workbench(study, root, args))
-                        execute(study, folder, recipe, group, args, client)
-                    except Exception as error:
-                        failures += 1
-                        logging.error("%s: %s", str(Path(recipe) / geometry_group), error)
-        return min(failures, 1)
+        return drive_run(study, RunLayout(root), smoke, cases, args)
     except (OSError, ValueError, KeyError, RuntimeError, TypeError) as error:
         logging.error("%s", error)
         return 1

@@ -9,11 +9,10 @@ from .types import Identifier, NonBlank, PositiveLength
 
 @with_config(extra="forbid")
 class SelectionConfig(TypedDict):
-    """Describe the CAD scope and its optional role as a Fluent zone."""
+    """Identify the CAD scope by entity type and named selection."""
 
     kind: Literal["face", "edge", "body", "vertex"]
     names: Annotated[list[NonBlank], Field(min_length=1)]
-    fluent_type: NotRequired[NonBlank]
 
 
 @with_config(extra="forbid")

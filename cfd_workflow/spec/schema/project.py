@@ -1,4 +1,4 @@
-"""Wire fields consumed by native project creation and legacy inputs."""
+"""Project settings consumed by native project creation."""
 
 from typing import Annotated, Literal, NotRequired, TypedDict
 
@@ -17,6 +17,5 @@ class ProjectConfig(TypedDict):
     fluent_setup: NotRequired[NonBlank]
     dimension: Literal["planar", "axisymmetric", "3d"]
     processors: PositiveInt
-    cad_driver: NotRequired[Literal["workbench", "solidworks"]]
-    cad_parameter_prefix: NotRequired[str]
-    named_selection_prefix: NotRequired[str]
+    cad_parameter_prefix: str
+    named_selection_prefix: str

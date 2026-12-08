@@ -1,32 +1,20 @@
-"""Lower study objects into the stable payload used by native journals and older archives."""
+"""Convert study objects into values used by the native journals."""
 
 from typing import cast
 
 from ansys.units import Quantity
 
-from ..model.geometry import CadScope
 from ..model.mesh import MeshRecipe
 from ..model.parameters import FluentExpression, Parameter, SolidWorksGlobal
 from ..model.project import CadDriver
-from ..model.results import Contour, CustomField, FieldRef, Output, VectorPlot
 from ..model.solver.boundaries import MachBackflowTemperature, PressureFarField, PressureOutlet
 from ..model.study import StudyModel
 from .definition import Calculation, MeshPlan
-from .schema import (
-    ContourOutputConfig,
-    MeshConfig,
-    OperatingPoint,
-    OutputConfig,
-    ParameterConfig,
-    ResultsConfig,
-    SelectionConfig,
-    StudyConfig,
-    VectorScaleConfig,
-)
+from .schema import MeshConfig, OperatingPoint, ParameterConfig, SelectionConfig, StudyConfig
 
 
 def study_payload(model: StudyModel) -> StudyConfig:
-    """Convert object links to IDs only where the vendor/legacy contract needs them."""
+    """Resolve CAD names and parameters for the vendor processes."""
     project = model.project
     parameters = {}
     matrix = {}
@@ -51,9 +39,6 @@ def study_payload(model: StudyModel) -> StudyConfig:
         for override in point.overrides:
             values[override.parameter.id] = override.parameter.native_value(override.value)
         smoke.append(values)
-    zone_types = {
-        scope.id: boundary.zone_type for boundary in model.boundaries for scope in boundary.scopes
-    }
     for boundary in model.boundaries:
         if isinstance(boundary, (PressureFarField, PressureOutlet)):
             boundary.gauge_pressure.to("Pa")
@@ -70,18 +55,10 @@ def study_payload(model: StudyModel) -> StudyConfig:
             elif backflow is not None:
                 backflow.to("K")
 
-    selections: dict[str, SelectionConfig] = {}
-    for scope in model.scopes:
-        selection: SelectionConfig = {
-            "kind": scope.kind.value,
-            "names": list(scope.selection.names),
-        }
-        if scope.id in zone_types:
-            selection["fluent_type"] = zone_types[scope.id].value
-        selections[scope.id] = selection
-    results: ResultsConfig = {"residuals": model.results.residuals}
-    if model.results.image_size is not None:
-        results["image_size"] = list(model.results.image_size)
+    selections: dict[str, SelectionConfig] = {
+        scope.id: {"kind": scope.kind.value, "names": list(scope.selection.names)}
+        for scope in model.scopes
+    }
     data: StudyConfig = {
         "project": {
             "name": project.name,
@@ -89,7 +66,6 @@ def study_payload(model: StudyModel) -> StudyConfig:
             "cad": project.cad.as_posix(),
             "dimension": project.dimension.value,
             "processors": project.processors,
-            "cad_driver": project.cad_driver.value,
             "cad_parameter_prefix": project.cad_parameter_prefix,
             "named_selection_prefix": project.named_selection_prefix,
         },
@@ -97,9 +73,6 @@ def study_payload(model: StudyModel) -> StudyConfig:
         "matrix": matrix,
         "selections": selections,
         "mesh": mesh_payload(model.mesh)["recipes"],
-        "results": results,
-        "outputs": [output_payload(output) for output in model.outputs],
-        "physics": model.model_dump(mode="json")["hook_settings"],
     }
     if smoke:
         data["smoke"] = smoke
@@ -168,51 +141,3 @@ def mesh_payload(recipes: tuple[MeshRecipe, ...]) -> MeshPlan:
 
 def metres(value: Quantity) -> float:
     return float(value.to("m").value)
-
-
-def field_name(field: FieldRef) -> str:
-    return field.name if isinstance(field, CustomField) else field.value
-
-
-def output_payload(output: Output, surfaces: list[str] | None = None) -> OutputConfig:
-    # Older manifests use @role to distinguish CAD zones from display names.
-    # The object-based export route supplies its already bound live names.
-    if surfaces is None:
-        surfaces = [
-            f"@{item.id}" if isinstance(item, CadScope) else item.name for item in output.surfaces
-        ]
-    if isinstance(output, Contour):
-        contour: ContourOutputConfig = {
-            "name": output.name,
-            "kind": "contour",
-            "surfaces": surfaces,
-            "field": field_name(output.field),
-        }
-        if output.view is not None:
-            contour["view"] = output.view
-        return contour
-    if isinstance(output, VectorPlot):
-        result: OutputConfig = {
-            "name": output.name,
-            "kind": "vector",
-            "surfaces": surfaces,
-            "skip": output.skip,
-        }
-        if output.field is not None:
-            result["field"] = field_name(output.field)
-        if output.view is not None:
-            result["view"] = output.view
-        if output.scale is not None:
-            scale: VectorScaleConfig = {}
-            if output.scale.auto_scale is not None:
-                scale["auto_scale"] = output.scale.auto_scale
-            if output.scale.scale_f is not None:
-                scale["scale_f"] = output.scale.scale_f
-            result["scale"] = scale
-        return result
-    return {
-        "name": output.name,
-        "kind": "wall_table",
-        "surfaces": surfaces,
-        "fields": {column.name: field_name(column.field) for column in output.fields},
-    }

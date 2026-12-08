@@ -1,4 +1,4 @@
-"""Compatibility schema for legacy study inputs and native journal projections."""
+"""Resolved study settings consumed by the workflow and native journals."""
 
 from typing import Annotated, NotRequired, TypedDict
 
@@ -7,13 +7,12 @@ from pydantic import Field, with_config
 from .geometry import MeshConfig, SelectionConfig
 from .parameters import OperatingPoint, ParameterConfig, SweepValue
 from .project import ProjectConfig
-from .results import OutputConfig, ResultsConfig
 from .types import Identifier
 
 
 @with_config(extra="forbid")
 class StudyConfig(TypedDict):
-    """Shared workflow inputs. Study hooks interpret their own physics table."""
+    """Native inputs and design-point values resolved from a study object graph."""
 
     project: ProjectConfig
     parameters: Annotated[dict[Identifier, ParameterConfig], Field(min_length=1)]
@@ -21,7 +20,3 @@ class StudyConfig(TypedDict):
     selections: dict[Identifier, SelectionConfig]
     mesh: Annotated[dict[Identifier, MeshConfig], Field(min_length=1)]
     smoke: NotRequired[list[OperatingPoint]]
-    results: NotRequired[ResultsConfig]
-    outputs: NotRequired[list[OutputConfig]]
-    # Each study owns the physics schema consumed by its hooks.
-    physics: NotRequired[dict[str, object]]

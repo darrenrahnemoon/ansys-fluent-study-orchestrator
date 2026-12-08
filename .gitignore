@@ -1,6 +1,7 @@
 /.venv/
 /.uv-cache/
 /runs/
+/work/
 __pycache__/
 *.pyc
 *.egg-info/

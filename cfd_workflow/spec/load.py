@@ -4,11 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
-import yaml
-
 from ..files import file_digest
 from ..model.serialization import restore_model
-from .definition import ResolvedDefinition
 from .object_payload import study_payload
 from .plan import Study
 from .python_config import (
@@ -21,60 +18,42 @@ from .python_config import (
     resolved_files,
 )
 from .validation import validate_config
-from .yaml_input import StudyLoader
 
 
-def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
+def load_study(path: Path) -> Study:
     """Plan a study offline. An archived Python plan is loaded without importing its code."""
     path = path.resolve(strict=True)
-    resolved: ResolvedDefinition | None = None
     python_sources: dict[Path, bytes] = {}
-    generated: dict[str, bytes] = {}
     sources: dict[str, Path] = {}
     source_hashes: dict[str, str] = {}
-    archive = path.name == RESOLVED_NAME and path.parent.name == "source"
+    archive = path.name == RESOLVED_NAME
     if path.suffix.lower() == ".py":
         resolved, python_sources = resolve_python(path)
         generated = resolved_files(resolved)
-        raw = resolved["study"]
     elif archive:
         generated = {
             name: (path.parent / name).read_bytes() for name in (RESOLVED_NAME, CALCULATIONS_NAME)
         }
         resolved = RESOLVED.validate_json(generated[RESOLVED_NAME], strict=True)
-        raw = resolved["study"]
     else:
-        raw, filename, content = read_document(path, allow_legacy_toml)
-        sources[filename] = path
-        source_hashes[filename] = hashlib.sha256(content).hexdigest()
+        raise ValueError(f"Expected a Python study definition or {RESOLVED_NAME}: {path}")
 
-    data = validate_config(raw, path)
-    model = None
-    if resolved is not None and resolved["version"] == 2:
-        if "objects" not in resolved:
-            raise ValueError("A version 2 archive must include its study object graph.")
-        model = restore_model(resolved["objects"])
-        if validate_config(study_payload(model), path) != data:
-            raise ValueError("Resolved study objects do not match the archived vendor settings.")
+    # Replay restores the canonical object references and checks that the
+    # graph still produces the native settings recorded when the run was planned.
+    data = validate_config(resolved["study"], path)
+    model = restore_model(resolved["objects"])
+    if validate_config(study_payload(model), path) != data:
+        raise ValueError("Resolved study objects do not match the archived vendor settings.")
     project = data["project"]
     hook_setting = project.get("fluent_setup")
-    if not hook_setting and model is None:
-        raise ValueError("Legacy study definitions require a Fluent setup script.")
     packaged_hook = hook_setting is not None and Path(hook_setting).name == "__init__.py"
     hook_snapshot = None
     if hook_setting is not None:
         hook_snapshot = "fluent_setup/__init__.py" if packaged_hook else "fluent_setup.py"
-    legacy_archive = (
-        resolved is None
-        and path.name in {"study.yaml", "study.toml"}
-        and path.parent.name == "source"
-        and (path.parent / "input.SLDPRT").is_file()
-    )
-    archived = archive or legacy_archive
-    cad = (path.parent / ("input.SLDPRT" if archived else project["cad"])).resolve(strict=True)
+    cad = (path.parent / ("input.SLDPRT" if archive else project["cad"])).resolve(strict=True)
     hook = None
     if hook_setting is not None:
-        hook_path = hook_snapshot if archived else hook_setting
+        hook_path = hook_snapshot if archive else hook_setting
         assert hook_path is not None
         hook = (path.parent / hook_path).resolve(strict=True)
         if not hook.is_file():
@@ -84,31 +63,29 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
 
     sources["input.SLDPRT"] = cad
     source_hashes["input.SLDPRT"] = file_digest(cad)
-    if resolved is not None:
-        if archive:
-            definition_root = path.parent / DEFINITION_FOLDER
-            python_sources = {
-                child: child.read_bytes() for child in sorted(definition_root.rglob("*.py"))
-            }
-        else:
-            definition_root = path.parent
-        # Hook code already has its own canonical archive path. The Python
-        # definition inventory holds its entry and any sibling policy modules.
-        definition_files = {
-            DEFINITION_FOLDER + "/" + child.relative_to(definition_root).as_posix(): child
-            for child in python_sources
-            if child != hook
-            and (hook is None or not packaged_hook or not child.is_relative_to(hook.parent))
+    definition_root = path.parent
+    if archive:
+        definition_root /= DEFINITION_FOLDER
+        python_sources = {
+            child: child.read_bytes() for child in sorted(definition_root.rglob("*.py"))
         }
-        entry = DEFINITION_FOLDER + "/" + resolved["entry"]
-        if entry not in definition_files:
-            raise ValueError(f"Missing Python definition source {entry}.")
-        for name, child in definition_files.items():
-            sources[name] = child
-            source_hashes[name] = hashlib.sha256(python_sources[child]).hexdigest()
-        source_hashes.update(
-            {name: hashlib.sha256(content).hexdigest() for name, content in generated.items()}
-        )
+    # Hook code has its own archive path. The definition inventory holds its
+    # entry and any sibling policy modules.
+    definition_files = {
+        DEFINITION_FOLDER + "/" + child.relative_to(definition_root).as_posix(): child
+        for child in python_sources
+        if child != hook
+        and (hook is None or not packaged_hook or not child.is_relative_to(hook.parent))
+    }
+    entry = DEFINITION_FOLDER + "/" + resolved["entry"]
+    if entry not in definition_files:
+        raise ValueError(f"Missing Python definition source {entry}.")
+    for name, child in definition_files.items():
+        sources[name] = child
+        source_hashes[name] = hashlib.sha256(python_sources[child]).hexdigest()
+    source_hashes.update(
+        {name: hashlib.sha256(content).hexdigest() for name, content in generated.items()}
+    )
 
     # Copy every hook module under one canonical path. Archived hooks can use
     # relative imports from that copy when setting up or collecting a run.
@@ -151,26 +128,7 @@ def load_study(path: Path, *, allow_legacy_toml: bool = False) -> Study:
         source_hashes=source_hashes,
         hook_snapshot=hook_snapshot,
         generated_sources=generated,
-        calculations=resolved["calculations"] if resolved is not None else {},
-        geometry_meshes=index_meshes(resolved) if resolved is not None else {},
+        calculations=resolved["calculations"],
+        geometry_meshes=index_meshes(resolved),
         model=model,
-    )
-
-
-def read_document(path: Path, allow_legacy_toml: bool) -> tuple[object, str, bytes]:
-    """Read existing declarative studies and keep their original snapshot bytes."""
-    source = path.read_bytes()
-    content = source.decode("utf-8-sig")
-    suffix = path.suffix.lower()
-    if suffix in {".yaml", ".yml"}:
-        try:
-            return yaml.load(content, Loader=StudyLoader), "study.yaml", source
-        except yaml.YAMLError as error:
-            raise ValueError(f"Invalid YAML in {path}\n{error}") from error
-    if suffix == ".toml" and allow_legacy_toml:
-        import tomllib
-
-        return tomllib.loads(content), "study.toml", source
-    raise ValueError(
-        "Use a .py study or a .yaml or .yml study file. TOML is supported with --run-root."
     )

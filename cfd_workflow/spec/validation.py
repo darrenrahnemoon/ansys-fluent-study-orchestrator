@@ -10,20 +10,18 @@ STUDY_CONFIG: TypeAdapter[StudyConfig] = TypeAdapter(StudyConfig)
 
 
 def validate_config(raw: object, label: object) -> StudyConfig:
-    """Validate the resolved contract, regardless of how the study was authored."""
+    """Validate the projection used by planning and the native journals."""
     try:
         data = STUDY_CONFIG.validate_python(raw, strict=True)
     except ValidationError as error:
         raise ValueError(f"Invalid study configuration in {label}\n{error}") from error
     validate_parameters(data)
     validate_mesh(data)
-    validate_outputs(data)
     return data
 
 
 def validate_parameters(data: StudyConfig) -> None:
     """Match the input matrix and the smoke points to the published parameters."""
-    project = data["project"]
     parameters = data["parameters"]
     matrix = data["matrix"]
     if parameters.keys() != matrix.keys():
@@ -31,16 +29,6 @@ def validate_parameters(data: StudyConfig) -> None:
     for role, parameter in parameters.items():
         if parameter.get("min", -math.inf) > parameter.get("max", math.inf):
             raise ValueError(f"parameters.{role}.min must be at most parameters.{role}.max.")
-        # The direct Equation Manager driver sends a plain numeric global.
-        # Physical units belong in the SolidWorks equations that use it.
-        if (
-            project.get("cad_driver") == "solidworks"
-            and parameter["source"] == "cad"
-            and "unit" in parameter
-        ):
-            raise ValueError(
-                f"parameters.{role}.unit must be omitted for direct SolidWorks inputs."
-            )
         values = matrix[role]
         for index, value in enumerate(values):
             validate_range(value, parameter, f"matrix.{role}.{index}")
@@ -67,14 +55,6 @@ def validate_mesh(data: StudyConfig) -> None:
     expected_domain = "body" if is_3d else "face"
     expected_wall = "face" if is_3d else "edge"
     selections = data["selections"]
-    for role, selection in selections.items():
-        kind = selection.get("fluent_type")
-        if kind:
-            expected = expected_domain if kind in {"fluid", "solid"} else expected_wall
-            if selection["kind"] != expected:
-                raise ValueError(
-                    f"selections.{role}.kind must be {expected} for Fluent zone type {kind}."
-                )
 
     for name, mesh in data["mesh"].items():
         for role in mesh.get("sizing_m", {}):
@@ -83,7 +63,7 @@ def validate_mesh(data: StudyConfig) -> None:
         if "inflation" not in mesh:
             continue
         # Inflation needs a fluid region and the walls that bound it. Check the
-        # dimension and the role lookup here so a typo points back to YAML.
+        # dimension and scope IDs before the journal passes them to Meshing.
         layer = mesh["inflation"]
         domain = layer["domain"]
         if domain not in selections or selections[domain]["kind"] != expected_domain:
@@ -94,24 +74,6 @@ def validate_mesh(data: StudyConfig) -> None:
             if wall not in selections or selections[wall]["kind"] != expected_wall:
                 raise ValueError(
                     f"mesh.{name}.inflation.walls.{index} must name a {expected_wall} selection."
-                )
-
-
-def validate_outputs(data: StudyConfig) -> None:
-    """Check recipe identity and study aliases before Fluent resolves live surfaces."""
-    selections = data["selections"]
-    outputs = set()
-    for index, output in enumerate(data.get("outputs", [])):
-        name = output["name"]
-        # Export names become filenames and Fluent object names within each
-        # point folder. Duplicate names would overwrite an earlier artifact.
-        if name in outputs:
-            raise ValueError(f"outputs.{index}.name duplicates {name!r}.")
-        outputs.add(name)
-        for surface_index, surface in enumerate(output["surfaces"]):
-            if surface.startswith("@") and surface[1:] not in selections:
-                raise ValueError(
-                    f"Unknown surface alias {surface} at outputs.{index}.surfaces.{surface_index}."
                 )
 
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import math
-from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict, cast
+from uuid import uuid4
 
 from ..files import write_json
 from ..fluent.exports import collect
@@ -14,6 +14,7 @@ from ..fluent.hooks import FluentHooks
 from ..fluent.retained import FluentUpdate, fluent_update_info, retained_solution
 from ..fluent.session import launch_fluent
 from ..spec import Study
+from .layout import AttemptLayout, CaseLayout
 from .workspace import ProjectState
 
 if TYPE_CHECKING:
@@ -24,19 +25,33 @@ class PublishedInput(TypedDict):
     value: float
 
 
-def collect_design_points(study: Study, state: ProjectState, hook: FluentHooks) -> None:
+def collect_design_points(
+    study: Study, case: CaseLayout, attempt: AttemptLayout, state: ProjectState, hook: FluentHooks
+) -> None:
     """Reopen completed points, preserving native files and recording export failures."""
-    project = Path(state["project"])
-    attempt = project.parent
+    project = attempt.asset(state["project"])
     native_files = project.with_name(project.stem + "_files")
-    status = json.loads((attempt / "design-points.json").read_text(encoding="utf-8"))
+    solve = attempt.stage("solve")
+    status = json.loads((solve / "design-points.json").read_text(encoding="utf-8"))
+    # Publish an index only after writing the point records. A fresh batch
+    # means a failed re-export can never pick up files from a previous batch.
+    batch = uuid4().hex[:8]
+    exports = case.results / "collections" / batch
+    exports.mkdir(parents=True)
     collected = []
     solver: Solver | None = None
     try:
         for point in status["points"]:
-            folder = attempt / "results" / point["id"]
-            folder.mkdir(parents=True, exist_ok=True)
-            result = {**point, "metrics": {}, "artifacts": {}, "errors": {}}
+            folder = exports / point["id"]
+            folder.mkdir()
+            point_manifest = folder / "result.json"
+            result = {
+                **point,
+                "metrics": {},
+                "artifacts": {},
+                "errors": {},
+                "record": point_manifest.relative_to(case.root).as_posix(),
+            }
             collected.append(result)
             try:
                 design_directory = native_files / ("dp" + point["workbench_name"])
@@ -57,7 +72,7 @@ def collect_design_points(study: Study, state: ProjectState, hook: FluentHooks) 
                     )
                 native = retained_solution(fluent_directory, solver_update.get("iteration"))
                 result["artifacts"] = {
-                    kind: str(file.relative_to(attempt)) for kind, file in native.items()
+                    kind: file.relative_to(case.root).as_posix() for kind, file in native.items()
                 }
                 # Preserve all native histories in place and index them. A CSV
                 # or PNG is a derivative of the original Workbench result.
@@ -81,17 +96,21 @@ def collect_design_points(study: Study, state: ProjectState, hook: FluentHooks) 
                         or file.name.casefold() == "solutionmonitor.gz"
                     )
                 ]
-                result["native_history_files"] = [str(file.relative_to(attempt)) for file in logs]
+                result["native_history_files"] = [
+                    file.relative_to(case.root).as_posix() for file in logs
+                ]
                 result["native_mesh_files"] = [
-                    str(file.relative_to(attempt))
+                    file.relative_to(case.root).as_posix()
                     for file in sorted((design_directory / state["system"]).rglob("*"))
                     if file.is_file()
-                    and file.name.casefold().endswith((".msh.h5", ".mshdb", ".msh.gz", ".msh"))
+                    and file.name.casefold().endswith((".msh.h5", ".mshdb", ".msh"))
                 ]
                 # Reuse one solver process for retained points. The next
                 # case/data read replaces the working state used for exports.
                 if solver is None:
-                    solver = launch_fluent(study, attempt)
+                    log_folder = attempt.logs / "collect" / batch
+                    log_folder.mkdir(parents=True)
+                    solver = launch_fluent(study, log_folder)
                 solver.settings.file.read_case(file_name=str(native["case"]))
                 solver.settings.file.read_data(file_name=str(native["data"]))
                 # Check the actual case inputs before using the requested values
@@ -126,24 +145,35 @@ def collect_design_points(study: Study, state: ProjectState, hook: FluentHooks) 
                     (file for file in logs if file.name.casefold() == "solutionmonitor.gz"), None
                 )
                 if residual:
-                    result["artifacts"]["residual_history"] = str(residual.relative_to(attempt))
+                    result["artifacts"]["residual_history"] = residual.relative_to(
+                        case.root
+                    ).as_posix()
                 result.update(
                     collect(solver, study, folder, hook, state["zones"], point["values"], residual)
                 )
             except Exception as error:
                 result["errors"]["retained-solution"] = str(error)
             result["generated_files"] = [
-                str(file.relative_to(attempt))
-                for file in sorted(folder.iterdir())
+                file.relative_to(case.root).as_posix()
+                for file in sorted(folder.rglob("*"))
                 if file.is_file() and file.name != "result.json" and file.suffix != ".tmp"
             ]
-            write_json(folder / "result.json", result)
+            write_json(point_manifest, result)
+        index = {
+            "attempt": attempt.root.name,
+            "collection": batch,
+            "points": collected,
+        }
+        parameter_table = solve / "parameter-set.csv"
+        if parameter_table.is_file():
+            index["parameter_table"] = parameter_table.relative_to(case.root).as_posix()
+        write_json(case.results / "index.json", index)
     finally:
-        write_json(attempt / "results.json", {"points": collected})
         if solver is not None:
             solver.exit()
     incomplete = [point["id"] for point in collected if point["errors"]]
-    if incomplete or (attempt / "update-failure.json").exists():
+    if incomplete or (solve / "update-failure.json").exists():
         raise RuntimeError(
-            f"Incomplete update or collection for {project}. See results.json and update-failure.json when present. Points with errors: {', '.join(incomplete)}"
+            f"Incomplete update or collection for {project}. See {case.results / 'index.json'} "
+            f"and {solve / 'update-failure.json'} when present. Points with errors: {', '.join(incomplete)}"
         )

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from ..spec import Study
 
@@ -25,8 +26,8 @@ def workbench(study: Study, folder: Path, args: Namespace) -> Iterator[ClientWra
 
     # Both processes must see the same local filesystem for associative CAD.
     # A user-supplied port must point to a dedicated, empty Workbench session.
-    work = folder / "workbench-session"
-    # The session can start before the first geometry group creates its run folder.
+    work = folder / "logs" / "workbench" / uuid4().hex[:8]
+    # Give each invocation its own vendor working directory and log.
     work.mkdir(parents=True, exist_ok=True)
     if args.workbench_port:
         client = connect_workbench(

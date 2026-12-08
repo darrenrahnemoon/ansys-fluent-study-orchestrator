@@ -6,6 +6,7 @@ from ansys.units import Quantity
 from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer, StringConstraints
 
 type Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]*$")]
+type NonBlank = Annotated[str, StringConstraints(pattern=r"\S")]
 
 
 class DefinitionModel(BaseModel):

@@ -7,38 +7,40 @@ import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from ..files import file_digest, write_json
 from ..fluent.hooks import ZoneNames
 from ..spec import Study
-from ..spec.python_config import DEFINITION_FOLDER, RESOLVED_NAME
+from ..spec.python_config import DEFINITION_FOLDER
 
 
 class ProjectState(TypedDict):
-    """Receipt for a successful build, persisted as project.json."""
+    """Native project paths relative to the selected attempt."""
 
     project: str
     system: str
     linked_cad: str
     zones: ZoneNames
-    refinement: str
 
 
-def snapshot_sources(study: Study, folder: Path) -> Path | None:
+class CaseState(TypedDict):
+    """Only a successful build can publish an active attempt and project."""
+
+    id: str
+    metadata: dict[str, object]
+    active_attempt: str | None
+    project: NotRequired[ProjectState]
+
+
+def snapshot_sources(study: Study, source: Path) -> Path | None:
     """Copy the exact planned input files and return the archived hook entry."""
-    source = folder / "source"
     entry = source / study.hook_snapshot if study.hook_snapshot is not None else None
     receipt = source / "hashes.json"
-    # Some runs predate hashes.json. Detect a config format mismatch before
-    # copying bytes into an older source directory with a different inventory.
-    for filename in (RESOLVED_NAME, "study.yaml", "study.toml"):
-        if filename not in study.source_hashes and (source / filename).exists():
-            raise RuntimeError(f"Pass the archived {source / filename} to --study for this run.")
     if receipt.exists() and json.loads(receipt.read_text(encoding="utf-8")) != study.source_hashes:
         raise RuntimeError(f"The source inventory does not match the study plan: {source}")
-    # An older helper might still be present after a file is removed. Check
-    # both Python directories so imports and provenance match the inventory.
+    # Check both Python directories so unplanned modules cannot participate
+    # in relative imports from the saved definition or Fluent hooks.
     package_roots = [source / DEFINITION_FOLDER]
     if entry is not None and entry.name == "__init__.py":
         package_roots.append(entry.parent)

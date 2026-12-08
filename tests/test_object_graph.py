@@ -26,14 +26,13 @@ class ObjectGraphTests(unittest.TestCase):
         study = load_study(NOSECONE)
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            snapshot_sources(study, folder)
-            saved = folder / "source" / "resolved-study.json"
+            snapshot_sources(study, folder / "inputs")
+            saved = folder / "inputs" / "resolved-study.json"
             archive = json.loads(saved.read_text(encoding="utf-8"))
-            self.assertEqual(archive["version"], 2)
+            self.assertEqual(archive["version"], 3)
             self.assertEqual(archive["objects"]["mesh"][0]["inflation"]["walls"], ["cone", "body"])
             self.assertEqual(archive["objects"]["sweeps"][0]["parameter"], "angle")
             graph = load_study(saved).model
-            assert graph is not None
             scope = next(item for item in graph.scopes if item.id == "cone")
             parameter = next(item for item in graph.parameters if item.id == "angle")
             inflation = graph.mesh[0].inflation
@@ -161,9 +160,9 @@ def define_study():
             self.assertEqual(
                 list(study.geometry_groups(study.points(False))), ["cad-001", "cad-002"]
             )
-            self.assertIsNone(snapshot_sources(study, folder / "run"))
+            self.assertIsNone(snapshot_sources(study, folder / "run" / "inputs"))
             with load_hooks(None) as hooks:
                 self.assertIsNone(hooks.configure_study)
-            replay = load_study(folder / "run" / "source" / "resolved-study.json")
+            replay = load_study(folder / "run" / "inputs" / "resolved-study.json")
             second = replay.points(False)[1]
             self.assertEqual(replay.mesh_plan(second["values"])["recipes"]["base"]["size_m"], 0.01)

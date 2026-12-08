@@ -13,7 +13,7 @@ from pydantic import TypeAdapter
 
 from ..model.parameters import ParameterValues
 from ..model.study import ObjectStudy
-from .definition import MeshPlan, ResolvedDefinition, StudyDefinition
+from .definition import MeshPlan, ResolvedDefinition
 from .object_payload import mesh_payload, study_payload
 from .plan import cad_inputs
 from .schema import OperatingPoint, StudyConfig, SweepValue
@@ -50,27 +50,9 @@ def resolve_python(entry: Path) -> tuple[ResolvedDefinition, dict[Path, bytes]]:
             if not callable(define):
                 raise ValueError("Define define_study() in the study module.")
             definition = define()
-            if isinstance(definition, ObjectStudy):
-                return resolve_objects(definition, entry), sources
-            if not isinstance(definition, StudyDefinition):
-                raise ValueError(
-                    "define_study() must return an ObjectStudy or legacy StudyDefinition."
-                )
-            data = validate_config(definition.config, entry)
-            resolver = definition.mesh_for_geometry
-            resolved: ResolvedDefinition = {
-                "version": 1,
-                "entry": entry.name,
-                "study": data,
-                "calculations": definition.calculations,
-                "geometry_meshes": [
-                    {"cad": values, "plan": resolver(values.copy())}
-                    for values in geometry_states(data).values()
-                ]
-                if resolver is not None
-                else [],
-            }
-            return RESOLVED.validate_python(resolved, strict=True), sources
+            if not isinstance(definition, ObjectStudy):
+                raise ValueError("define_study() must return an ObjectStudy.")
+            return resolve_objects(definition, entry), sources
         except Exception as error:
             raise ValueError(f"Could not resolve Python study {entry}\n{error}") from error
         finally:
@@ -95,7 +77,7 @@ def resolve_objects(definition: ObjectStudy, entry: Path) -> ResolvedDefinition:
     model = definition.model
     data = validate_config(study_payload(model), entry)
     resolved: ResolvedDefinition = {
-        "version": 2,
+        "version": 3,
         "entry": entry.name,
         "study": data,
         "objects": model.model_dump(mode="json"),
